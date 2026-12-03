@@ -5,3 +5,4 @@ backups/
 local/
 *.pdf
 /data/
+/results/**/best_model.pt
