@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+backups/
+local/
+*.pdf
+/data/
