@@ -1,0 +1,8 @@
+# 先按 README 为 CPU 或 CUDA 安装对应的 PyTorch。
+torch>=2.6,<3
+sentencepiece==0.2.3
+matplotlib==3.11.2
+sacrebleu==2.6.0
+rouge-score==0.1.2
+bert-score==0.3.13
+transformers==4.57.6
