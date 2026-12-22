@@ -32,21 +32,41 @@ def summarize(predictions, references):
     return scores
 
 
+def load_best(folder, name, de, en, args):
+    config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    if config["tokenizer"] != args.tokenizer:
+        raise ValueError("分词器与训练配置不一致")
+    model = make_model(name, de, en)
+    model.load_state_dict(torch.load(folder / "best_model.pt", map_location="cpu",
+                                     weights_only=True))
+    model.to(args.device).eval()
+    return model, config
+
+
+def validate_beams(rows, de, en, args):
+    pairs = encode(rows, de, en)
+    refs = [row["en"] for row in rows]
+    scores = []
+    for name in args.models:
+        model, _ = load_best(args.out / name, name, de, en, args)
+        for width in (1, 2, 4, 8):
+            predictions = translate(model, pairs, en, args.device,
+                                    max(1, args.batch_size // width), width, args.max_length)
+            scores.append(dict(model=name, beam=width, **summarize(predictions, refs)))
+            print(name, width, scores[-1], flush=True)
+        del model
+    save_csv(args.out / "validation_beams.csv", scores)
+
+
 def evaluate(rows, de, en, args):
     pairs = encode(rows, de, en)
     refs = [r["en"] for r in rows]
     samples, results, lengths = [], [], []
     for name in args.models:
         folder = args.out / name
-        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-        if config["tokenizer"] != args.tokenizer:
-            raise ValueError("分词器与训练配置不一致")
+        model, config = load_best(folder, name, de, en, args)
         with (folder / "history.csv").open(encoding="utf-8") as file:
             history = list(csv.DictReader(file))
-        model = make_model(name, de, en)
-        model.load_state_dict(torch.load(folder / "best_model.pt", map_location="cpu",
-                                         weights_only=True))
-        model.to(args.device).eval()
         if name == "attention":
             alignment(model, pairs[0], de, en, args.device, folder / "alignment.json")
         for width in (1, args.beam):

@@ -42,11 +42,12 @@ python code/experiment.py --smoke --stage evaluate
 | GRU 和注意力变体 | 编解码器各 2 层，词向量 256，隐藏层 512 | 0.001 | 0.3 |
 | Transformer | 编解码器各 3 层，维度 256，8 个头，前馈层 1024 | 0.0003 | 0.1 |
 
-默认批大小 64，最多 30 轮。验证损失停滞时将学习率减半。按验证集贪心 BLEU-4 选权重，同分时取验证损失较小者，连续 5 轮未改善则早停。用 `--stage train` 比较不同配置，确定后再在测试集上运行 `--stage evaluate`。
+默认批大小 64，最多 30 轮。验证损失停滞时将学习率减半。按验证集贪心 BLEU-4 选权重，同分时取验证损失较小者，连续 5 轮未改善则早停。用 `--stage train` 比较不同配置。先按各模型的验证集结果选定学习率，再用 `--stage validate` 比较束宽 1、2、4、8。固定权重和束宽后才用 `--stage evaluate` 评估测试集。
 
 ```bash
 python code/experiment.py --device cuda --stage train --run baseline
-python code/experiment.py --device cuda --stage train --run lr2 --models transformer --lr 0.0002
+python code/experiment.py --device cuda --stage train --run lr2 --lr 0.0005
+python code/experiment.py --device cuda --stage validate --run baseline
 python code/experiment.py --device cuda --stage evaluate --run baseline
 ```
 
@@ -60,11 +61,13 @@ python code/experiment.py --device cuda --stage evaluate --run baseline
 
 | 文件 | 内容 |
 | --- | --- |
-| 各模型目录下的 `config.json`、`environment.json`、`history.csv` | 超参数、环境、每轮训练与验证耗时、损失、验证 BLEU-4、裁剪前梯度范数均值 |
+| 各模型目录下的 `config.json`、`environment.json`、`history.csv` | 超参数、源码校验值、运行环境、每轮损失、验证 BLEU-4、裁剪前梯度范数均值、用时、有效目标词元吞吐量和训练阶段 PyTorch 峰值显存分配量 |
+| `training.csv`、`curves.png` | 训练结束即可取得最佳验证结果、停止原因、用时和训练曲线 |
+| `validation_beams.csv` | 验证集各束宽的 BLEU-1、BLEU-2、BLEU-4 和 ROUGE-L |
 | `best_model.pt`、`last.pt` | 评估权重和续训检查点 |
 | `comparison.csv`、`predictions.csv` | 两种解码方式的五项指标、逐句原文、参考译文与生成译文 |
 | `lengths.csv`、`attention/alignment.json` | 按德语空白分词统计的句长分组结果、首条样本在参考译文下的注意力矩阵 |
-| `curves.png`、`lengths.png`、`attention.png` | 训练与验证曲线、句长分组对比、注意力热力图 |
+| `lengths.png`、`attention.png` | 句长分组对比、注意力热力图 |
 
 用 `python code/plot_results.py work/results/smoke` 可单独重绘，最后一个参数替换为实际结果目录。绘图不依赖原始数据和模型权重。
 
@@ -83,27 +86,32 @@ python -m venv project4/.venv
 
 在该环境中按 PyTorch 安装页安装与驱动兼容的 CUDA 版 torch。也可以直接用 `.\project4\.venv\Scripts\python.exe -m pip` 安装，无需激活。B 机的数据、缓存和结果存放在用户主目录下的 `project4/work/`。
 
-在 Arch 项目根目录指定自己的 SSH 别名或 `用户名@地址`，先跑短任务。
+上传源码和取回结果都使用 OpenSSH 的 `scp` 命令，按默认 SFTP 协议传输。请确认 B 机的 SFTP 子系统可用。在 Arch 项目根目录指定 SSH 别名或 `用户名@地址`，先跑短任务。
 
 ```bash
 export PROJECT4_HOST=gpu-b
 code/remote.sh sync trial01
 code/remote.sh install trial01
-code/remote.sh check trial01
-code/remote.sh smoke trial01
+code/remote.sh check trial01 --backend early
+code/remote.sh smoke trial01 64 --backend early
 code/remote.sh status trial01
 code/remote.sh fetch trial01
 ```
 
 - `sync` 只发送 Python 源码和依赖清单。每个编号独占一个目录，更新代码时换新编号。依赖不变时可略过后续的 `install`。
 - `check` 检查模型逻辑，并在 CUDA 上执行小批次前向和反向传播。
-- `smoke` 和 `train` 使用 Windows 任务计划程序，以已登录用户运行。训练期间让该用户保持登录，B 机保持唤醒。首次联调应断开 SSH 后重新查询日志，确认轮次仍在增加。
+- 本项目的 Windows 训练机在首次导入 torch 前调用 `cuInit(0)`，随后启用 cuDNN（`--backend early`）。`check`、`smoke` 和 `train` 分别指定相同后端。省略时使用 `off`，仅禁用 cuDNN，仍使用 CUDA。后续阶段和恢复操作沿用已保存的后端。
+- 远程任务使用 Windows 任务计划程序，以已登录用户运行。训练期间让该用户保持登录，B 机保持唤醒。首次联调应断开 SSH 后重新查询日志，确认轮次仍在增加。
 - `status` 查看状态和日志。出现 `done` 后用 `fetch` 取回 CSV、JSON 和图表到本机 `results/remote/<编号>/`，权重和下载缓存留在 B 机。
-- 正式训练使用新编号。下面的 64 为批大小，显存不足时可用新编号改为 32。中断后用 `code/remote.sh resume exp01` 恢复同一任务。
+- `train` 只训练并记录验证结果。用新编号调整 `--lr`、`--dropout`、`--models` 等参数。`validate` 与 `evaluate` 可通过 `--models` 选择上一阶段的模型子集。`resume` 以原配置重启中断的阶段，训练从最近完整轮次恢复。
+
+正式训练示例如下。每次启动后单独查询 `status`，等到 `done` 再取回结果或切换阶段。
 
 ```bash
 code/remote.sh sync exp01
-code/remote.sh train exp01 64
+code/remote.sh train exp01 64 --backend early --epochs 30 --patience 5
 code/remote.sh status exp01
 code/remote.sh fetch exp01
 ```
+
+选定训练配置后，在对应编号上运行 `code/remote.sh validate exp01`，取回验证结果。若最终选定束宽 4，再运行 `code/remote.sh evaluate exp01 --beam 4` 并取回测试结果。远程任务使用上传时的脚本，旧版编号请保留作记录，新的分阶段流程需重新同步到新编号。

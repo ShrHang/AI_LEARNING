@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
 import re
 import sys
@@ -12,7 +13,7 @@ import torch
 
 from data import VERSION, encode, prepare, read_split, setup
 from model import MODELS
-from train import save_json, train
+from train import save_csv, save_json, train
 
 
 def options():
@@ -20,7 +21,7 @@ def options():
     parser.add_argument("--root", type=Path, help="数据、缓存和结果的根目录")
     parser.add_argument("--run", help="实验编号，默认 smoke 或 full")
     parser.add_argument("--smoke", action="store_true", help="512 条训练，32 条验证")
-    parser.add_argument("--stage", choices=["train", "evaluate", "all"], default="all")
+    parser.add_argument("--stage", choices=["train", "validate", "evaluate", "all"], default="all")
     parser.add_argument("--models", choices=MODELS, nargs="+", default=list(MODELS))
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     parser.add_argument("--resume", action="store_true", help="从上一轮继续训练")
@@ -55,12 +56,22 @@ def options():
     return args
 
 
+def source_hash():
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for path in [root / "requirements.txt", *sorted((root / "code").glob("*.py"))]:
+        digest.update(path.name.encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def main():
     args = options()
     torch.set_num_threads(args.threads)
     root = setup(args.root)
     args.out = root / "results" / args.run
-    if args.stage != "evaluate" and not args.resume:
+    training = args.stage in ("train", "all")
+    if training and not args.resume:
         if any((args.out / name / "last.pt").exists() for name in args.models):
             raise FileExistsError("已有训练记录，请更换 --run 或使用 --resume")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -71,9 +82,13 @@ def main():
     if manifest.exists() and json.loads(manifest.read_text(encoding="utf-8")) != identity:
         raise ValueError("运行目录的数据或分词器不一致，请更换 --run")
     save_json(manifest, identity)
-    info = dict(system=platform.platform(), python=platform.python_version(),
+    info = dict(source_sha256=source_hash(), backend=os.getenv("PROJECT4_BACKEND", args.device),
+                interpreter=sys.executable, system=platform.platform(), python=platform.python_version(),
                 torch=str(torch.__version__), device=args.device, threads=args.threads,
                 gpu=torch.cuda.get_device_name() if args.device == "cuda" else None,
+                cuda=torch.version.cuda,
+                cudnn_version=torch.backends.cudnn.version() if args.device == "cuda" else None,
+                cudnn_enabled=torch.backends.cudnn.enabled if args.device == "cuda" else None,
                 packages={p: importlib.metadata.version(p) for p in (
                     "sacrebleu", "rouge-score", "sentencepiece", "transformers", "bert-score")},
                 command=sys.argv[1:])
@@ -81,18 +96,36 @@ def main():
     valid = read_split(root / "data", "val")
     if args.smoke:
         train_rows, valid = train_rows[:512], valid[:32]
-    if args.stage != "evaluate":
+    if training:
+        summary = []
         train_pairs, valid_pairs = encode(train_rows, de, en), encode(valid, de, en)
         for name in args.models:
-            train(name, train_pairs, valid_pairs, [r["en"] for r in valid], de, en, args)
-            save_json(args.out / name / "environment.json", info)
-    if args.stage != "train":
-        from evaluate import evaluate
-        rows = valid if args.smoke else read_split(root / "data", "test")
-        evaluate(rows, de, en, args)
-        save_json(args.out / "evaluation.json", info)
-        from plot_results import plot
-        plot(args.out)
+            folder = args.out / name
+            folder.mkdir(exist_ok=True)
+            env_file = folder / "environment.json"
+            if (folder / "last.pt").exists() and env_file.exists():
+                old = json.loads(env_file.read_text(encoding="utf-8"))
+                for key in ("backend", "cudnn_enabled", "torch", "source_sha256"):
+                    if key in old and old[key] != info[key]:
+                        raise ValueError(f"续训环境变化: {key}")
+            if not env_file.exists():
+                save_json(env_file, info)
+            summary.append(train(name, train_pairs, valid_pairs, [r["en"] for r in valid], de, en, args))
+            save_csv(args.out / "training.csv", summary)
+    if args.stage == "train":
+        from plot_results import plot_curves
+        plot_curves(args.out, args.models)
+        return
+    if args.stage == "validate":
+        from evaluate import validate_beams
+        validate_beams(valid, de, en, args)
+        return
+    from evaluate import evaluate
+    rows = valid if args.smoke else read_split(root / "data", "test")
+    evaluate(rows, de, en, args)
+    save_json(args.out / "evaluation.json", info)
+    from plot_results import plot
+    plot(args.out)
 
 
 if __name__ == "__main__":

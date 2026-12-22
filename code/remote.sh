@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 host=${PROJECT4_HOST:?请用 PROJECT4_HOST 指定 SSH 别名或 user@host}
 run=${2:-}
 if [[ ! $run =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ || $host == -* ]]; then
-    echo '用法: code/remote.sh sync|install|check|smoke|train|resume|status|fetch 运行编号' >&2
+    echo '用法: code/remote.sh sync|install|check|smoke|train|validate|evaluate|resume|status|fetch 运行编号' >&2
     exit 2
 fi
 python_bin=.venv/bin/python
@@ -26,16 +26,21 @@ case "$1" in
     install)
         ssh "$host" "$remote_python -m pip install -r $job/requirements.txt"
         ;;
-    smoke|train)
-        batch=${3:-}
-        if [[ -n $batch && ! $batch =~ ^[1-9][0-9]{0,3}$ ]]; then
-            echo '批大小应为正整数' >&2
-            exit 2
+    check|smoke|train|validate|evaluate|resume|status)
+        action=$1
+        shift 2
+        # 老快照没有 fit 入口，避免误用老版 train 自动测试。
+        if [[ $action == train ]]; then action=fit; fi
+        if [[ ${1:-} =~ ^[1-9][0-9]*$ ]]; then
+            set -- --batch-size "$@"
         fi
-        ssh "$host" "$worker $1 $batch"
-        ;;
-    check|resume|status)
-        ssh "$host" "$worker $1"
+        for arg in "$@"; do
+            if [[ ! $arg =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+                echo '远程参数只允许字母、数字、下划线、点和短横线' >&2
+                exit 2
+            fi
+        done
+        ssh "$host" "$worker $action $*"
         ;;
     fetch)
         out=$("$python_bin" code/remote.py destination "$run")

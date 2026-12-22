@@ -18,9 +18,7 @@ def read_csv(path):
         return list(csv.DictReader(file))
 
 
-def plot(folder):
-    comparison = read_csv(folder / "comparison.csv")
-    names = list(dict.fromkeys(row["model"] for row in comparison))
+def plot_curves(folder, names):
     smoke = json.loads((folder / "dataset.json").read_text(encoding="utf-8"))["smoke"]
     title = "Validation subset · smoke test" if smoke else "Multi30k · DE → EN"
     fig, axes = plt.subplots(2, 2, figsize=(10, 6), layout="constrained")
@@ -40,6 +38,16 @@ def plot(folder):
     fig.savefig(folder / "curves.png", dpi=170)
     plt.close(fig)
 
+    return title
+
+
+def plot(folder):
+    evaluated = (folder / "comparison.csv").exists()
+    rows = read_csv(folder / ("comparison.csv" if evaluated else "training.csv"))
+    names = list(dict.fromkeys(row["model"] for row in rows))
+    title = plot_curves(folder, names)
+    if not evaluated:
+        return
     rows = read_csv(folder / "lengths.csv")
     fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained", sharey=True)
     for ax, width in zip(axes, dict.fromkeys(r["beam"] for r in rows)):

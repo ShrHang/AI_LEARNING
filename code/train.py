@@ -2,6 +2,7 @@
 import csv
 import json
 import math
+import os
 import time
 
 import torch
@@ -53,7 +54,7 @@ def run_epoch(model, batches, device, optimizer=None):
                     print(f"第 {i}/{len(batches)} 批，损失 {loss.item()/count:.4f}", flush=True)
             total_loss += loss.item()
             total_tokens += count
-    return total_loss / total_tokens, total_norm / len(batches)
+    return total_loss / total_tokens, total_norm / len(batches), total_tokens
 
 
 def train(name, train_pairs, valid_pairs, references, de, en, args):
@@ -69,7 +70,8 @@ def train(name, train_pairs, valid_pairs, references, de, en, args):
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=1, factor=0.5)
     config = dict(model=name, params=params, lr=lr, dropout=dropout, seed=SEED,
                   batch_size=args.batch_size, train_size=len(train_pairs), val_size=len(valid_pairs),
-                  tokenizer=args.tokenizer, max_length=args.max_length)
+                  tokenizer=args.tokenizer, max_length=args.max_length,
+                  backend=os.getenv("PROJECT4_BACKEND", args.device), patience=args.patience)
     last = folder / "last.pt"
     history = []
     if last.exists():
@@ -90,12 +92,18 @@ def train(name, train_pairs, valid_pairs, references, de, en, args):
         if history and epoch - 1 - history[-1]["best_epoch"] >= args.patience:
             break
         torch.manual_seed(SEED + epoch)
+        if args.device == "cuda":
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
         current_lr = optimizer.param_groups[0]["lr"]
-        loss, grad = run_epoch(model, loader(train_pairs, args.batch_size, epoch),
+        loss, grad, tokens = run_epoch(model, loader(train_pairs, args.batch_size, epoch),
                                args.device, optimizer)
+        if args.device == "cuda":
+            torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
-        val_loss, _ = run_epoch(model, valid, args.device)
+        peak = torch.cuda.max_memory_allocated() / 2**20 if args.device == "cuda" else None
+        val_loss, _, _ = run_epoch(model, valid, args.device)
         output = translate(model, valid_pairs, en, args.device, args.batch_size,
                            max_length=args.max_length)
         score = bleu(output, references)
@@ -110,9 +118,19 @@ def train(name, train_pairs, valid_pairs, references, de, en, args):
             best = previous["epoch"]
         history.append(dict(epoch=epoch, train_loss=loss, val_loss=val_loss, val_bleu4=score,
                             grad_norm=grad, lr=current_lr, train_seconds=elapsed,
+                            tokens=tokens, tokens_per_second=tokens / elapsed, peak_mib=peak,
                             val_seconds=time.perf_counter() - start - elapsed, best_epoch=best))
         checkpoint(last, dict(config=config, model=model.state_dict(), optimizer=optimizer.state_dict(),
                               scheduler=scheduler.state_dict(), history=history))
         save_csv(folder / "history.csv", history)
         print(f"{name} 第 {epoch}/{args.epochs} 轮，训练 {elapsed:.2f}s，损失 {loss:.4f}，"
               f"验证损失 {val_loss:.4f}，BLEU-4 {score:.3f}，最佳轮次 {best}", flush=True)
+    seconds = sum(h["train_seconds"] for h in history)
+    best = history[-1]["best_epoch"]
+    stopped = len(history) - best >= args.patience
+    return dict(model=name, params=params, epochs=len(history), best_epoch=best,
+                stop_reason="early_stopping" if stopped else "max_epochs",
+                val_bleu4=history[best - 1]["val_bleu4"], val_loss=history[best - 1]["val_loss"],
+                train_seconds=seconds, val_seconds=sum(h["val_seconds"] for h in history),
+                tokens_per_second=sum(h["tokens"] for h in history) / seconds,
+                peak_mib=max(h["peak_mib"] for h in history) if args.device == "cuda" else None)
