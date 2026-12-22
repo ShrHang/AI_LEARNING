@@ -70,6 +70,8 @@ python code/experiment.py --device cuda --stage evaluate --run baseline
 
 ## 从 Arch 通过 SSH 调用 Windows GPU
 
+双机联调时，B 机可先阅读[Windows 训练机交接文档](WINDOWS_HANDOFF.md)，核对已有接口和验收要求。
+
 两机分别安装环境。B 机需要能从 Arch 通过 SSH 和 SCP 访问，登录后的默认目录为用户主目录。先按 [Windows OpenSSH 说明](https://learn.microsoft.com/zh-cn/windows-server/administration/openssh/openssh_install_firstuse) 配置服务器。使用同一个 Windows 用户登录桌面，在 PowerShell 中执行一次准备工作。
 
 ```powershell
